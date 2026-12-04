@@ -593,6 +593,13 @@ spec:
 
 ## Changelog
 
+#### [2.0.1](https://github.com/gravitee-io/gravitee-policy-js/compare/2.0.0...2.0.1) (2026-12-04)
+
+
+##### Bug Fixes
+
+* **deps:** update graalvm.version to v25.6.5.1 ([b4e3948](https://github.com/gravitee-io/gravitee-policy-js/commit/b4e3948e97dbd095cec92ed02e3790f87a447e4c))
+
 ### [2.0.0](https://github.com/gravitee-io/gravitee-policy-js/compare/1.2.0...2.0.0) (2026-08-04)
 
 
