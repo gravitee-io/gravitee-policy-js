@@ -69,20 +69,19 @@ public class JsContext {
     }
 
     @HostAccess.Export
-    @SuppressWarnings("unchecked")
     public Map<String, Map<String, String>> dictionaries() {
-        var engine = ctx.getTemplateEngine();
-        if (engine == null) return Map.of();
-        var val = engine.getTemplateContext().lookupVariable("dictionaries");
-        return val instanceof Map ? (Map<String, Map<String, String>>) val : Map.of();
+        return readOnlyTemplateVariable("dictionaries");
     }
 
     @HostAccess.Export
-    @SuppressWarnings("unchecked")
     public Map<String, String> properties() {
+        return readOnlyTemplateVariable("properties");
+    }
+
+    @SuppressWarnings("unchecked")
+    private <K, V> Map<K, V> readOnlyTemplateVariable(String name) {
         var engine = ctx.getTemplateEngine();
         if (engine == null) return Map.of();
-        var val = engine.getTemplateContext().lookupVariable("properties");
-        return val instanceof Map ? (Map<String, String>) val : Map.of();
+        return ReadOnlyMap.wrap(engine.getTemplateContext().lookupVariable(name)) instanceof Map<?, ?> map ? (Map<K, V>) map : Map.of();
     }
 }

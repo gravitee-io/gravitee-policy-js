@@ -252,8 +252,8 @@ message.headers().set('X-Processed', 'true');
 | `remove(name)`       | void                               | Remove a context attribute. |
 | `getAttributeNames()`| `Set<String>`                      | All attribute names.     |
 | `getAttributes()`    | `Map<String, Object>`              | All attributes as a map. |
-| `dictionaries()`     | `Map<String, Map<String, String>>` | Environment dictionaries. |
-| `properties()`       | `Map<String, String>`              | API properties.          |
+| `dictionaries()`     | `Map<String, Map<String, String>>` | Environment dictionaries, read-only. |
+| `properties()`       | `Map<String, String>`              | API properties, read-only. |
 
 The longer `getAttribute(name)` / `setAttribute(name, value)` / `removeAttribute(name)` forms are also supported.
 
