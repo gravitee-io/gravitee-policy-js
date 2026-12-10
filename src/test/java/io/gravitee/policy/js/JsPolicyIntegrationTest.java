@@ -34,6 +34,7 @@ import io.gravitee.apim.gateway.tests.sdk.reactor.ReactorBuilder;
 import io.gravitee.apim.plugin.reactor.ReactorPlugin;
 import io.gravitee.common.http.MediaType;
 import io.gravitee.gateway.api.http.HttpHeaderNames;
+import io.gravitee.gateway.dictionary.model.Dictionary;
 import io.gravitee.gateway.reactive.reactor.v4.reactor.ReactorFactory;
 import io.gravitee.plugin.endpoint.EndpointConnectorPlugin;
 import io.gravitee.plugin.endpoint.http.proxy.HttpProxyEndpointConnectorFactory;
@@ -640,6 +641,63 @@ public class JsPolicyIntegrationTest {
         @Override
         public void configureReactors(Set<ReactorPlugin<? extends ReactorFactory<?>>> reactors) {
             reactors.add(ReactorBuilder.build(MessageApiReactorFactory.class));
+        }
+    }
+
+    @GatewayTest
+    @Nested
+    class ReadOnlyMapsTest extends AbstractPolicyTest<JsPolicy, JsPolicyConfiguration> {
+
+        @Override
+        public void configureEntrypoints(Map<String, EntrypointConnectorPlugin<?, ?>> entrypoints) {
+            entrypoints.putIfAbsent("http-proxy", EntrypointBuilder.build("http-proxy", HttpProxyEntrypointConnectorFactory.class));
+        }
+
+        @Override
+        public void configureEndpoints(Map<String, EndpointConnectorPlugin<?, ?>> endpoints) {
+            endpoints.putIfAbsent("http-proxy", EndpointBuilder.build("http-proxy", HttpProxyEndpointConnectorFactory.class));
+        }
+
+        @Override
+        public void configureDictionaries(List<Dictionary> dictionaries) {
+            var dictionary = new Dictionary();
+            dictionary.setId("env");
+            dictionary.setKey("env");
+            dictionary.setEnvironmentId("DEFAULT");
+            dictionary.setProperties(new HashMap<>(Map.of("backend", "original")));
+            dictionaries.add(dictionary);
+        }
+
+        @Test
+        @DeployApi({ "/apis/v4/api-request-maps-write.json", "/apis/v4/api-request-maps-read.json" })
+        void should_keep_dictionaries_and_properties_unchanged(HttpClient client) {
+            wiremock.stubFor(get("/foobar").willReturn(ok("")));
+
+            call(client, "/writer");
+            call(client, "/writer");
+            call(client, "/reader");
+
+            wiremock.verify(
+                2,
+                getRequestedFor(urlPathEqualTo("/foobar"))
+                    .withHeader("X-Dict", equalTo("original"))
+                    .withHeader("X-Prop", equalTo("original"))
+            );
+            wiremock.verify(
+                1,
+                getRequestedFor(urlPathEqualTo("/foobar")).withHeader("X-Dict", equalTo("original")).withoutHeader("X-Prop")
+            );
+        }
+
+        private void call(HttpClient client, String path) {
+            client
+                .rxRequest(GET, path)
+                .flatMap(HttpClientRequest::rxSend)
+                .doOnSuccess(response -> assertThat(response.statusCode()).isEqualTo(200))
+                .test()
+                .awaitDone(5, TimeUnit.SECONDS)
+                .assertComplete()
+                .assertNoErrors();
         }
     }
 

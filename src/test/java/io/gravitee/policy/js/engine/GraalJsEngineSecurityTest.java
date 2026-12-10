@@ -18,6 +18,7 @@ package io.gravitee.policy.js.engine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.entry;
 import static org.mockito.Mockito.*;
 
 import io.gravitee.common.http.HttpMethod;
@@ -32,15 +33,18 @@ import io.gravitee.policy.js.bindings.JsContext;
 import io.gravitee.policy.js.bindings.JsHeaders;
 import io.gravitee.policy.js.bindings.JsRequest;
 import io.gravitee.policy.js.bindings.JsResponse;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.graalvm.polyglot.PolyglotException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class GraalJsEngineSecurityTest {
@@ -66,6 +70,46 @@ class GraalJsEngineSecurityTest {
         var ctx = mock(BaseExecutionContext.class);
         when(ctx.getAttributeNames()).thenReturn(Set.of("gravitee.attribute.api"));
         return ctx;
+    }
+
+    private static String refusedWrite(String read, String write) {
+        return (
+            "if (" +
+            read +
+            " !== 'value') throw new Error('unreadable');" +
+            "var refused = false; try { " +
+            write +
+            " } catch (e) { refused = true; }" +
+            "if (!refused) throw new Error('writable');"
+        );
+    }
+
+    static Stream<String> dictionaryWrites() {
+        return Stream.of(
+            "d['other'] = 'changed';",
+            "d.set('other', 'changed');",
+            "d.env['key'] = 'changed';",
+            "d.get('env').set('key', 'changed');",
+            "delete d.env['key'];",
+            "d.delete('env');",
+            "d.clear();",
+            "d.y = {};",
+            "Map.prototype.set.call(d, 'other', 'changed');",
+            "Map.prototype.clear.call(d);",
+            "for (const e of d.env.entries()) { e[1] = 'changed'; }"
+        );
+    }
+
+    static Stream<String> propertyWrites() {
+        return Stream.of(
+            "p['other'] = 'changed';",
+            "p.key = 'changed';",
+            "p.set('key', 'changed');",
+            "p.delete('key');",
+            "p.clear();",
+            "Map.prototype.set.call(p, 'key', 'changed');",
+            "Map.prototype.clear.call(p);"
+        );
     }
 
     private static BaseExecutionContext mockContextWithTemplateVariable(String variable, Object value) {
@@ -263,22 +307,119 @@ class GraalJsEngineSecurityTest {
             ).doesNotThrowAnyException();
         }
 
-        @Test
-        void should_not_allow_writing_to_dictionaries() {
-            var ctx = mockContextWithTemplateVariable("dictionaries", Map.of("env", Map.of("key", "value")));
-            var bindings = Map.<String, Object>of("context", new JsContext(ctx));
-            assertThatThrownBy(() ->
-                GraalJsEngine.eval("context.dictionaries().put('evil', 'injected');", 500, bindings, null)
-            ).isInstanceOf(PolyglotException.class);
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("io.gravitee.policy.js.engine.GraalJsEngineSecurityTest#dictionaryWrites")
+        void should_change_a_plain_dictionaries_map(String script) {
+            var env = new HashMap<>(Map.of("key", "value"));
+            var dictionaries = new HashMap<String, Object>(Map.of("env", env));
+
+            GraalJsEngine.eval(script, 500, Map.of("d", dictionaries), null);
+
+            assertThat(dictionaries).isNotEqualTo(Map.of("env", Map.of("key", "value")));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("io.gravitee.policy.js.engine.GraalJsEngineSecurityTest#dictionaryWrites")
+        void should_not_change_dictionaries(String script) {
+            var env = new HashMap<>(Map.of("key", "value"));
+            var dictionaries = new HashMap<String, Object>(Map.of("env", env));
+            var bindings = Map.<String, Object>of("context", new JsContext(mockContextWithTemplateVariable("dictionaries", dictionaries)));
+
+            assertThatCode(() ->
+                GraalJsEngine.eval(
+                    "var d = context.dictionaries(); if (d.env['key'] !== 'value') throw new Error('unreadable'); try { " +
+                        script +
+                        " } catch (e) {}",
+                    500,
+                    bindings,
+                    null
+                )
+            ).doesNotThrowAnyException();
+
+            assertThat(dictionaries).containsOnlyKeys("env");
+            assertThat(env).containsExactly(entry("key", "value"));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("io.gravitee.policy.js.engine.GraalJsEngineSecurityTest#propertyWrites")
+        void should_change_a_plain_properties_map(String script) {
+            var properties = new HashMap<>(Map.of("key", "value"));
+
+            GraalJsEngine.eval(script, 500, Map.of("p", properties), null);
+
+            assertThat(properties).isNotEqualTo(Map.of("key", "value"));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("io.gravitee.policy.js.engine.GraalJsEngineSecurityTest#propertyWrites")
+        void should_not_change_properties(String script) {
+            var properties = new HashMap<>(Map.of("key", "value"));
+            var bindings = Map.<String, Object>of("context", new JsContext(mockContextWithTemplateVariable("properties", properties)));
+
+            assertThatCode(() ->
+                GraalJsEngine.eval(
+                    "var p = context.properties(); if (p['key'] !== 'value') throw new Error('unreadable'); try { " +
+                        script +
+                        " } catch (e) {}",
+                    500,
+                    bindings,
+                    null
+                )
+            ).doesNotThrowAnyException();
+
+            assertThat(properties).containsExactly(entry("key", "value"));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(
+            strings = { "context.dictionaries().set('other', 'changed');", "context.dictionaries().get('env').set('key', 'changed');" }
+        )
+        void should_refuse_writes_to_the_returned_dictionaries(String script) {
+            var dictionaries = new HashMap<String, Object>(Map.of("env", new HashMap<>(Map.of("key", "value"))));
+            var bindings = Map.<String, Object>of("context", new JsContext(mockContextWithTemplateVariable("dictionaries", dictionaries)));
+
+            assertThatCode(() ->
+                GraalJsEngine.eval(refusedWrite("context.dictionaries()['env']['key']", script), 500, bindings, null)
+            ).doesNotThrowAnyException();
         }
 
         @Test
-        void should_not_allow_writing_to_properties() {
-            var ctx = mockContextWithTemplateVariable("properties", Map.of("key", "value"));
-            var bindings = Map.<String, Object>of("context", new JsContext(ctx));
-            assertThatThrownBy(() -> GraalJsEngine.eval("context.properties().put('evil', 'injected');", 500, bindings, null)).isInstanceOf(
-                PolyglotException.class
-            );
+        void should_refuse_writes_to_the_returned_properties() {
+            var properties = new HashMap<>(Map.of("key", "value"));
+            var bindings = Map.<String, Object>of("context", new JsContext(mockContextWithTemplateVariable("properties", properties)));
+
+            assertThatCode(() ->
+                GraalJsEngine.eval(
+                    refusedWrite("context.properties()['key']", "context.properties().set('key', 'changed');"),
+                    500,
+                    bindings,
+                    null
+                )
+            ).doesNotThrowAnyException();
+        }
+
+        @Test
+        void should_refuse_writes_to_dictionaries_reached_by_iteration() {
+            var env = new HashMap<>(Map.of("key", "value"));
+            var dictionaries = new HashMap<String, Object>(Map.of("env", env));
+            var bindings = Map.<String, Object>of("context", new JsContext(mockContextWithTemplateVariable("dictionaries", dictionaries)));
+
+            assertThatCode(() ->
+                GraalJsEngine.eval(
+                    "var seen = 0;" +
+                        "for (var [name, dictionary] of context.dictionaries()) {" +
+                        "  seen++;" +
+                        "  if (dictionary.get('key') !== 'value') throw new Error('unreadable');" +
+                        "  var refused = false; try { dictionary.set('key', 'changed'); } catch (e) { refused = true; }" +
+                        "  if (!refused) throw new Error('writable');" +
+                        "}" +
+                        "if (seen !== 1) throw new Error('not iterated');",
+                    500,
+                    bindings,
+                    null
+                )
+            ).doesNotThrowAnyException();
+            assertThat(env).containsExactly(entry("key", "value"));
         }
     }
 
