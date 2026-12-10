@@ -23,6 +23,9 @@ import static org.mockito.Mockito.*;
 import io.gravitee.common.http.HttpMethod;
 import io.gravitee.common.http.HttpVersion;
 import io.gravitee.common.util.LinkedMultiValueMap;
+import io.gravitee.common.util.TemplatedValueHashMap;
+import io.gravitee.el.TemplateContext;
+import io.gravitee.el.TemplateEngine;
 import io.gravitee.gateway.api.http.HttpHeaders;
 import io.gravitee.gateway.reactive.api.context.base.BaseExecutionContext;
 import io.gravitee.gateway.reactive.api.context.http.HttpBaseRequest;
@@ -39,6 +42,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 
 class GraalJsEngineTest {
@@ -138,12 +142,7 @@ class GraalJsEngineTest {
 
     @Test
     void should_read_dictionaries_from_context() {
-        var ctx = mock(BaseExecutionContext.class);
-        var templateEngine = mock(io.gravitee.el.TemplateEngine.class);
-        var templateContext = mock(io.gravitee.el.TemplateContext.class);
-        when(ctx.getTemplateEngine()).thenReturn(templateEngine);
-        when(templateEngine.getTemplateContext()).thenReturn(templateContext);
-        when(templateContext.lookupVariable("dictionaries")).thenReturn(Map.of("env", "prod"));
+        var ctx = mockContextWithTemplateVariable("dictionaries", Map.of("env", "prod"));
 
         var bindings = Map.<String, Object>of("context", new JsContext(ctx));
         assertThatCode(() ->
@@ -153,16 +152,75 @@ class GraalJsEngineTest {
 
     @Test
     void should_read_properties_from_context() {
-        var ctx = mock(BaseExecutionContext.class);
-        var templateEngine = mock(io.gravitee.el.TemplateEngine.class);
-        var templateContext = mock(io.gravitee.el.TemplateContext.class);
-        when(ctx.getTemplateEngine()).thenReturn(templateEngine);
-        when(templateEngine.getTemplateContext()).thenReturn(templateContext);
-        when(templateContext.lookupVariable("properties")).thenReturn(Map.of("api.version", "2.0"));
+        var ctx = mockContextWithTemplateVariable("properties", Map.of("api.version", "2.0"));
 
         var bindings = Map.<String, Object>of("context", new JsContext(ctx));
         assertThatCode(() ->
             GraalJsEngine.eval("if (context.properties().get('api.version') !== '2.0') throw new Error('wrong');", 500, bindings, null)
+        ).doesNotThrowAnyException();
+    }
+
+    @Test
+    void should_resolve_templated_properties() {
+        var properties = new TemplatedValueHashMap();
+        properties.put("host", "api.example.com");
+        properties.put("url", "https://{{host}}/v1");
+        var ctx = mockContextWithTemplateVariable("properties", properties);
+
+        var bindings = Map.<String, Object>of("context", new JsContext(ctx));
+        assertThatCode(() ->
+            GraalJsEngine.eval(
+                "var url = context.properties()['url']; if (url !== 'https://api.example.com/v1') throw new Error(url);",
+                500,
+                bindings,
+                null
+            )
+        ).doesNotThrowAnyException();
+    }
+
+    @Test
+    void should_list_property_keys_when_a_value_cannot_be_resolved() {
+        var properties = new TemplatedValueHashMap();
+        properties.put("key", "value");
+        properties.put("other", "{{missing}}");
+        var bindings = Map.<String, Object>of("context", new JsContext(mockContextWithTemplateVariable("properties", properties)));
+
+        assertThatCode(() ->
+            GraalJsEngine.eval(
+                "var keys = Array.from(context.properties().keys()); if (keys.length !== 2) throw new Error(keys);",
+                500,
+                bindings,
+                null
+            )
+        ).doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "for (const [k, v] of context.properties().entries()) {}",
+            "for (const v of context.properties().values()) {}",
+            "context.properties().forEach((v, k) => {});",
+        }
+    )
+    void should_fail_to_read_property_values_when_one_cannot_be_resolved(String script) {
+        var properties = new TemplatedValueHashMap();
+        properties.put("key", "value");
+        properties.put("other", "{{missing}}");
+        var bindings = Map.<String, Object>of("context", new JsContext(mockContextWithTemplateVariable("properties", properties)));
+
+        assertThatThrownBy(() -> GraalJsEngine.eval(script, 500, bindings, null))
+            .isInstanceOf(PolyglotException.class)
+            .hasMessageContaining("missing");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "dictionaries", "properties" })
+    void should_return_empty_map_when_variable_is_not_a_map(String variable) {
+        var bindings = Map.<String, Object>of("context", new JsContext(mockContextWithTemplateVariable(variable, null)));
+
+        assertThatCode(() ->
+            GraalJsEngine.eval("if (context." + variable + "()['key'] !== undefined) throw new Error('not empty');", 500, bindings, null)
         ).doesNotThrowAnyException();
     }
 
@@ -233,5 +291,15 @@ class GraalJsEngineTest {
         var logger = mock(Logger.class);
         GraalJsEngine.eval("console.log('héllo 🚀')", 500, Map.of(), logger);
         verify(logger).info("{}", "héllo 🚀");
+    }
+
+    private static BaseExecutionContext mockContextWithTemplateVariable(String variable, Object value) {
+        var ctx = mock(BaseExecutionContext.class);
+        var templateEngine = mock(TemplateEngine.class);
+        var templateContext = mock(TemplateContext.class);
+        when(ctx.getTemplateEngine()).thenReturn(templateEngine);
+        when(templateEngine.getTemplateContext()).thenReturn(templateContext);
+        when(templateContext.lookupVariable(variable)).thenReturn(value);
+        return ctx;
     }
 }
