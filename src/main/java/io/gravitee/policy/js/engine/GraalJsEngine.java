@@ -17,6 +17,7 @@ package io.gravitee.policy.js.engine;
 
 import java.io.OutputStream;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -29,6 +30,14 @@ public class GraalJsEngine {
 
     private static final ScheduledExecutorService TIMEOUT_SCHEDULER = Executors.newSingleThreadScheduledExecutor(r -> {
         var t = new Thread(r, "graaljs-timeout-watchdog");
+        t.setDaemon(true);
+        return t;
+    });
+
+    // close(true) waits for the script thread to leave the context: it runs here, so that a slow close never delays the
+    // other timeouts of the scheduler
+    private static final ExecutorService CONTEXT_CLOSER = Executors.newCachedThreadPool(r -> {
+        var t = new Thread(r, "graaljs-context-closer");
         t.setDaemon(true);
         return t;
     });
@@ -55,7 +64,11 @@ public class GraalJsEngine {
                 var jsBindings = context.getBindings("js");
                 bindings.forEach(jsBindings::putMember);
             }
-            var timeout = TIMEOUT_SCHEDULER.schedule(() -> context.close(true), timeoutMs, TimeUnit.MILLISECONDS);
+            var timeout = TIMEOUT_SCHEDULER.schedule(
+                () -> CONTEXT_CLOSER.execute(() -> context.close(true)),
+                timeoutMs,
+                TimeUnit.MILLISECONDS
+            );
             try {
                 context.eval("js", script);
             } finally {
