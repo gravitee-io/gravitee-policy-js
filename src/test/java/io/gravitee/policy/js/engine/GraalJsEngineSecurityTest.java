@@ -33,6 +33,7 @@ import io.gravitee.policy.js.bindings.JsContext;
 import io.gravitee.policy.js.bindings.JsHeaders;
 import io.gravitee.policy.js.bindings.JsRequest;
 import io.gravitee.policy.js.bindings.JsResponse;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -261,6 +262,47 @@ class GraalJsEngineSecurityTest {
                     null
                 )
             ).doesNotThrowAnyException();
+        }
+    }
+
+    private static void awaitAContextClose() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            boolean closing = Thread.getAllStackTraces()
+                .values()
+                .stream()
+                .flatMap(Arrays::stream)
+                .anyMatch(frame -> frame.getClassName().equals("org.graalvm.polyglot.Context") && frame.getMethodName().equals("close"));
+            if (closing) {
+                return;
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("no context was closed");
+    }
+
+    @Nested
+    class EngineLimits {
+
+        @Test
+        @Timeout(value = 10, unit = TimeUnit.SECONDS)
+        void should_not_delay_other_timeouts_when_one_script_is_stuck() throws InterruptedException {
+            try (var block = new BlockingFunction()) {
+                var stuck = new Thread(() -> {
+                    try {
+                        GraalJsEngine.eval("block()", 200, Map.of("block", block), null);
+                    } catch (PolyglotException ignored) {
+                        // cancelled once released
+                    }
+                });
+                stuck.setDaemon(true);
+                stuck.start();
+                awaitAContextClose();
+
+                assertThatThrownBy(() -> GraalJsEngine.eval("while(true){}", 200)).isInstanceOfSatisfying(PolyglotException.class, e ->
+                    assertThat(e.isCancelled()).isTrue()
+                );
+            }
         }
     }
 
