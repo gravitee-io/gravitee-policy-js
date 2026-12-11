@@ -35,6 +35,8 @@ import io.gravitee.policy.js.bindings.JsPolicyResult;
 import io.gravitee.policy.js.bindings.JsRequest;
 import io.gravitee.policy.js.bindings.JsResponse;
 import io.gravitee.policy.js.engine.GraalJsEngine;
+import io.gravitee.policy.js.engine.LogSanitizer;
+import io.gravitee.policy.js.engine.ScriptExecutor;
 import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.core.Maybe;
 import io.reactivex.rxjava3.core.MaybeTransformer;
@@ -44,6 +46,9 @@ import io.vertx.core.Vertx;
 import io.vertx.rxjava3.RxHelper;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.slf4j.Logger;
@@ -54,8 +59,12 @@ public class JsPolicy implements HttpPolicy {
     private static final String ERROR_KEY = "JS_EXECUTION_FAILURE";
     private static final String TIMEOUT_PROPERTY = "policy.js.timeout";
     private static final String CONSOLE_PROPERTY = "policy.js.console";
+    private static final String THREADS_PROPERTY = "policy.js.threads";
+    private static final String MAX_STRING_LENGTH_PROPERTY = "policy.js.maxStringLength";
     private static final long MIN_TIMEOUT_MS = 10;
     private static final long MAX_TIMEOUT_MS = 10_000;
+    private static final long MAX_QUEUE_WAIT_MS = 1_000;
+    private static final long DEADLINE_GRACE_MS = 1_000;
     private static final JsBase64 BASE64 = new JsBase64();
 
     private final JsPolicyConfiguration configuration;
@@ -104,10 +113,7 @@ public class JsPolicy implements HttpPolicy {
         var result = new JsPolicyResult();
         var bindings = buildBindings(ctx, result);
         var logger = isConsoleEnabled(ctx) ? ctx.withLogger(log) : null;
-        long timeoutMs = resolveTimeout(ctx);
-        return Completable.fromAction(() -> GraalJsEngine.eval(script, timeoutMs, bindings, logger))
-            .subscribeOn(Schedulers.io())
-            .observeOn(eventLoopScheduler())
+        return runScript(script, resolveLimits(ctx), bindings, logger)
             .onErrorResumeNext(e -> ctx.interruptWith(toFailure(ctx, e)))
             .andThen(Completable.defer(() -> checkResult(ctx, result)));
     }
@@ -129,9 +135,7 @@ public class JsPolicy implements HttpPolicy {
                     } else {
                         jsResponse.content(body.toString());
                     }
-                    return Completable.fromAction(() -> GraalJsEngine.eval(script, resolveTimeout(ctx), bindings, logger))
-                        .subscribeOn(Schedulers.io())
-                        .observeOn(eventLoopScheduler())
+                    return runScript(script, resolveLimits(ctx), bindings, logger)
                         .onErrorResumeNext(e -> ctx.interruptBodyWith(toFailure(ctx, e)).ignoreElement())
                         .andThen(Completable.defer(() -> checkResult(ctx, result)))
                         .andThen(
@@ -159,10 +163,7 @@ public class JsPolicy implements HttpPolicy {
         var result = new JsPolicyResult();
         var bindings = buildMessageBindings(ctx, message, result);
         var logger = isConsoleEnabled(ctx) ? ctx.withLogger(log) : null;
-        long timeoutMs = resolveTimeout(ctx);
-        return Completable.fromAction(() -> GraalJsEngine.eval(script, timeoutMs, bindings, logger))
-            .subscribeOn(Schedulers.io())
-            .observeOn(eventLoopScheduler())
+        return runScript(script, resolveLimits(ctx), bindings, logger)
             .onErrorResumeNext(e -> ctx.interruptMessageWith(toFailure(ctx, e)).ignoreElement())
             .andThen(Completable.defer(() -> checkResult(ctx, result)))
             .andThen(Maybe.just(message));
@@ -237,6 +238,15 @@ public class JsPolicy implements HttpPolicy {
         RESPONSE,
     }
 
+    // A script starts within MAX_QUEUE_WAIT_MS or not at all, so a script that runs always started well before the
+    // deadline. The deadline releases the request whatever happens to the script thread.
+    static Completable runScript(String script, ScriptLimits limits, Map<String, Object> bindings, Logger logger) {
+        return ScriptExecutor.shared(limits.threads())
+            .run(MAX_QUEUE_WAIT_MS, () -> GraalJsEngine.eval(script, limits.timeoutMs(), limits.maxStringLength(), bindings, logger))
+            .timeout(MAX_QUEUE_WAIT_MS + limits.timeoutMs() + DEADLINE_GRACE_MS, TimeUnit.MILLISECONDS)
+            .observeOn(eventLoopScheduler());
+    }
+
     private static Scheduler eventLoopScheduler() {
         var vertxCtx = Vertx.currentContext();
         if (vertxCtx != null) {
@@ -254,6 +264,26 @@ public class JsPolicy implements HttpPolicy {
         return Math.max(MIN_TIMEOUT_MS, Math.min(timeout, MAX_TIMEOUT_MS));
     }
 
+    ScriptLimits resolveLimits(HttpBaseExecutionContext ctx) {
+        Configuration config = ctx.getComponent(Configuration.class);
+        if (config == null) {
+            return new ScriptLimits(
+                GraalJsEngine.DEFAULT_TIMEOUT_MS,
+                ScriptExecutor.DEFAULT_THREADS,
+                GraalJsEngine.DEFAULT_MAX_STRING_LENGTH
+            );
+        }
+        int threads = config.getProperty(THREADS_PROPERTY, Integer.class, ScriptExecutor.DEFAULT_THREADS);
+        int maxStringLength = config.getProperty(MAX_STRING_LENGTH_PROPERTY, Integer.class, GraalJsEngine.DEFAULT_MAX_STRING_LENGTH);
+        return new ScriptLimits(
+            resolveTimeout(ctx),
+            threads > 0 ? threads : ScriptExecutor.DEFAULT_THREADS,
+            maxStringLength > 0 ? Math.min(maxStringLength, GraalJsEngine.LIMIT_MAX_STRING_LENGTH) : GraalJsEngine.DEFAULT_MAX_STRING_LENGTH
+        );
+    }
+
+    record ScriptLimits(long timeoutMs, int threads, int maxStringLength) {}
+
     private boolean isConsoleEnabled(HttpBaseExecutionContext ctx) {
         Configuration config = ctx.getComponent(Configuration.class);
         if (config == null) {
@@ -262,13 +292,19 @@ public class JsPolicy implements HttpPolicy {
         return config.getProperty(CONSOLE_PROPERTY, Boolean.class, false);
     }
 
-    private ExecutionFailure toFailure(BaseExecutionContext ctx, Throwable e) {
+    static ExecutionFailure toFailure(BaseExecutionContext ctx, Throwable e) {
         String message;
         if (e instanceof PolyglotException pe && pe.isCancelled()) {
             ctx.withLogger(log).warn("JavaScript execution timed out");
             message = "Timeout";
+        } else if (e instanceof TimeoutException) {
+            ctx.withLogger(log).error("JavaScript execution timed out and its script thread is still busy");
+            message = "Timeout";
+        } else if (e instanceof RejectedExecutionException) {
+            ctx.withLogger(log).warn("JavaScript execution rejected: every script thread is busy");
+            message = "JavaScript execution failed";
         } else {
-            ctx.withLogger(log).warn("JavaScript execution failed: {}", e.getMessage());
+            ctx.withLogger(log).warn("JavaScript execution failed: {}", LogSanitizer.sanitize(e.getMessage()));
             message = "JavaScript execution failed";
         }
         return new ExecutionFailure(INTERNAL_SERVER_ERROR_500).key(ERROR_KEY).message(message);

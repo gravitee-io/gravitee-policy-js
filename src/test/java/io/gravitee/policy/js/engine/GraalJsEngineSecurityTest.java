@@ -33,6 +33,7 @@ import io.gravitee.policy.js.bindings.JsContext;
 import io.gravitee.policy.js.bindings.JsHeaders;
 import io.gravitee.policy.js.bindings.JsRequest;
 import io.gravitee.policy.js.bindings.JsResponse;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -124,6 +125,28 @@ class GraalJsEngineSecurityTest {
 
     @Nested
     class MemoryExhaustion {
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = { "'x'.repeat(20000000);", "new Float64Array(2000000);", "new ArrayBuffer(2000000);" })
+        void should_refuse_oversized_values_before_the_timeout(String script) {
+            assertThatThrownBy(() -> GraalJsEngine.eval(script, 5_000)).isInstanceOfSatisfying(PolyglotException.class, e ->
+                assertThat(e.isCancelled()).isFalse()
+            );
+        }
+
+        @Test
+        void should_limit_typed_arrays_in_bytes() {
+            assertThatCode(() -> GraalJsEngine.eval("new Float64Array(125000);", 5_000)).doesNotThrowAnyException();
+            assertThatThrownBy(() -> GraalJsEngine.eval("new Float64Array(200000);", 5_000)).isInstanceOf(PolyglotException.class);
+        }
+
+        @Test
+        void should_apply_the_configured_string_length() {
+            assertThatCode(() -> GraalJsEngine.eval("'x'.repeat(1000);", 5_000, 1_000, null, null)).doesNotThrowAnyException();
+            assertThatThrownBy(() -> GraalJsEngine.eval("'x'.repeat(1001);", 5_000, 1_000, null, null)).isInstanceOf(
+                PolyglotException.class
+            );
+        }
 
         @Test
         @Timeout(value = 5, unit = TimeUnit.SECONDS)
@@ -260,6 +283,54 @@ class GraalJsEngineSecurityTest {
                     bindings,
                     null
                 )
+            ).doesNotThrowAnyException();
+        }
+    }
+
+    private static void awaitAContextClose() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            boolean closing = Thread.getAllStackTraces()
+                .values()
+                .stream()
+                .flatMap(Arrays::stream)
+                .anyMatch(frame -> frame.getClassName().equals("org.graalvm.polyglot.Context") && frame.getMethodName().equals("close"));
+            if (closing) {
+                return;
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("no context was closed");
+    }
+
+    @Nested
+    class EngineLimits {
+
+        @Test
+        @Timeout(value = 10, unit = TimeUnit.SECONDS)
+        void should_not_delay_other_timeouts_when_one_script_is_stuck() throws InterruptedException {
+            try (var block = new BlockingFunction()) {
+                var stuck = new Thread(() -> {
+                    try {
+                        GraalJsEngine.eval("block()", 200, Map.of("block", block), null);
+                    } catch (PolyglotException ignored) {
+                        // cancelled once released
+                    }
+                });
+                stuck.setDaemon(true);
+                stuck.start();
+                awaitAContextClose();
+
+                assertThatThrownBy(() -> GraalJsEngine.eval("while(true){}", 200)).isInstanceOfSatisfying(PolyglotException.class, e ->
+                    assertThat(e.isCancelled()).isTrue()
+                );
+            }
+        }
+
+        @Test
+        void should_not_have_bigint() {
+            assertThatCode(() ->
+                GraalJsEngine.eval("if (typeof BigInt !== 'undefined') throw new Error('BigInt');", 500)
             ).doesNotThrowAnyException();
         }
     }
