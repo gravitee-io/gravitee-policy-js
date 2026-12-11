@@ -30,16 +30,23 @@ Each execution runs in a **sandboxed context** with a configurable timeout (defa
 - No thread creation or process execution
 - No global state shared between executions
 
-`console.log()` and `console.error()` are available but disabled by default (output is silently discarded). Both console output and script timeout can be configured in `gravitee.yml`:
+`console.log()` and `console.error()` are available but disabled by default (output is silently discarded). Console output, script timeout and the number of threads that run scripts can be configured in `gravitee.yml`:
 
 ```yaml
 policy:
   js:
     timeout: 100    # script timeout in ms (default: 100, min: 10, max: 10000)
     console: true   # enable console.log/console.error to gateway logs (default: false)
+    threads: 16     # threads that run scripts, shared by all APIs (default: 16)
 ```
 
 When enabled, console output is routed to the gateway logs (SLF4J).
+
+When every thread is busy, scripts wait in a queue of 1,000. A script that has not started after 1 second, or finds the queue full, fails with a `500`. Either way, the request is released at most 2 seconds after the script timeout.
+
+The threads and the queue are shared by every API on the gateway, and a script can hold a thread up to the timeout. Size `threads` for your slowest scripts: slow scripts on one API leave fewer threads for the others.
+
+The number of threads is read when the first script runs, so changing it needs a restart. A value below 1 uses the default.
 
 > **Security note:** Scripts have read access to all context attributes, dictionaries, and properties available at execution time. If sensitive data (API keys, tokens, internal identifiers) is present in the execution context, it will be accessible to the script. Make sure your scripts are reviewed and trusted before deployment, especially when using context attributes from upstream policies.
 
