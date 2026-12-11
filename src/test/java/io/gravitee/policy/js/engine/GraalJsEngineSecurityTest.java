@@ -126,6 +126,28 @@ class GraalJsEngineSecurityTest {
     @Nested
     class MemoryExhaustion {
 
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = { "'x'.repeat(20000000);", "new Float64Array(2000000);", "new ArrayBuffer(2000000);" })
+        void should_refuse_oversized_values_before_the_timeout(String script) {
+            assertThatThrownBy(() -> GraalJsEngine.eval(script, 5_000)).isInstanceOfSatisfying(PolyglotException.class, e ->
+                assertThat(e.isCancelled()).isFalse()
+            );
+        }
+
+        @Test
+        void should_limit_typed_arrays_in_bytes() {
+            assertThatCode(() -> GraalJsEngine.eval("new Float64Array(125000);", 5_000)).doesNotThrowAnyException();
+            assertThatThrownBy(() -> GraalJsEngine.eval("new Float64Array(200000);", 5_000)).isInstanceOf(PolyglotException.class);
+        }
+
+        @Test
+        void should_apply_the_configured_string_length() {
+            assertThatCode(() -> GraalJsEngine.eval("'x'.repeat(1000);", 5_000, 1_000, null, null)).doesNotThrowAnyException();
+            assertThatThrownBy(() -> GraalJsEngine.eval("'x'.repeat(1001);", 5_000, 1_000, null, null)).isInstanceOf(
+                PolyglotException.class
+            );
+        }
+
         @Test
         @Timeout(value = 5, unit = TimeUnit.SECONDS)
         void should_handle_massive_array_allocation() {
@@ -303,6 +325,13 @@ class GraalJsEngineSecurityTest {
                     assertThat(e.isCancelled()).isTrue()
                 );
             }
+        }
+
+        @Test
+        void should_not_have_bigint() {
+            assertThatCode(() ->
+                GraalJsEngine.eval("if (typeof BigInt !== 'undefined') throw new Error('BigInt');", 500)
+            ).doesNotThrowAnyException();
         }
     }
 
