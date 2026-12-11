@@ -35,6 +35,7 @@ import io.gravitee.policy.js.bindings.JsPolicyResult;
 import io.gravitee.policy.js.bindings.JsRequest;
 import io.gravitee.policy.js.bindings.JsResponse;
 import io.gravitee.policy.js.engine.GraalJsEngine;
+import io.gravitee.policy.js.engine.LogSanitizer;
 import io.gravitee.policy.js.engine.ScriptExecutor;
 import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.core.Maybe;
@@ -293,7 +294,7 @@ public class JsPolicy implements HttpPolicy {
             ctx.withLogger(log).warn("JavaScript execution rejected: every script thread is busy");
             message = "JavaScript execution failed";
         } else {
-            ctx.withLogger(log).warn("JavaScript execution failed: {}", e.getMessage());
+            ctx.withLogger(log).warn("JavaScript execution failed: {}", LogSanitizer.sanitize(e.getMessage()));
             message = "JavaScript execution failed";
         }
         return new ExecutionFailure(INTERNAL_SERVER_ERROR_500).key(ERROR_KEY).message(message);

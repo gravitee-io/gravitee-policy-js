@@ -54,7 +54,7 @@ public class Slf4jOutputStream extends OutputStream {
     @Override
     public void flush() {
         if (buffer.size() > 0) {
-            logWriter.log("{}", buffer.toString(StandardCharsets.UTF_8));
+            logWriter.log("{}", LogSanitizer.sanitize(buffer.toString(StandardCharsets.UTF_8)));
             buffer.reset();
         }
     }
