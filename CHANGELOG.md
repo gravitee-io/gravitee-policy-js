@@ -1,3 +1,10 @@
+## [2.0.2](https://github.com/gravitee-io/gravitee-policy-js/compare/2.0.1...2.0.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* give scripts a read-only view of dictionaries and properties ([be82863](https://github.com/gravitee-io/gravitee-policy-js/commit/be828634f2a231ae5f3d8d3291baca35b1f2816e))
+
 ## [2.0.1](https://github.com/gravitee-io/gravitee-policy-js/compare/2.0.0...2.0.1) (2026-12-04)
 
 
