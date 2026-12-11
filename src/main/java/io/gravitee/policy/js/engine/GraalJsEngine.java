@@ -43,6 +43,10 @@ public class GraalJsEngine {
     });
 
     public static final long DEFAULT_TIMEOUT_MS = 100;
+    static final int MAX_TYPED_ARRAY_LENGTH = 1_000_000;
+    public static final int DEFAULT_MAX_STRING_LENGTH = 10_000_000;
+    // GraalJS default for js.string-length-limit: a setting can lower it, not raise it
+    public static final int LIMIT_MAX_STRING_LENGTH = 1_073_741_799;
 
     private static final HostAccess HOST_ACCESS = HostAccess.newBuilder()
         .allowAccessAnnotatedBy(HostAccess.Export.class)
@@ -59,7 +63,11 @@ public class GraalJsEngine {
     }
 
     public static void eval(String script, long timeoutMs, Map<String, Object> bindings, Logger logger) {
-        try (var context = createSandboxedContext(logger)) {
+        eval(script, timeoutMs, DEFAULT_MAX_STRING_LENGTH, bindings, logger);
+    }
+
+    public static void eval(String script, long timeoutMs, int maxStringLength, Map<String, Object> bindings, Logger logger) {
+        try (var context = createSandboxedContext(maxStringLength, logger)) {
             if (bindings != null) {
                 var jsBindings = context.getBindings("js");
                 bindings.forEach(jsBindings::putMember);
@@ -77,14 +85,19 @@ public class GraalJsEngine {
         }
     }
 
-    private static Context createSandboxedContext(Logger logger) {
+    private static Context createSandboxedContext(int maxStringLength, Logger logger) {
         var builder = Context.newBuilder("js")
             .allowHostAccess(HOST_ACCESS)
             .allowHostClassLookup(className -> false)
             .allowIO(IOAccess.NONE)
             .allowNativeAccess(false)
             .allowCreateThread(false)
-            .allowCreateProcess(false);
+            .allowCreateProcess(false)
+            // Keep built-in operations within predictable bounds
+            .allowExperimentalOptions(true)
+            .option("js.bigint", "false")
+            .option("js.max-typed-array-length", String.valueOf(MAX_TYPED_ARRAY_LENGTH))
+            .option("js.string-length-limit", String.valueOf(maxStringLength));
 
         if (logger != null) {
             builder.out(new Slf4jOutputStream(logger));
