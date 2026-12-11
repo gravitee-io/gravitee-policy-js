@@ -92,6 +92,13 @@ class JsPolicyTest {
             assertThat(failure.message()).isEqualTo("JavaScript execution failed");
             verify(logger).warn("JavaScript execution rejected: every script thread is busy");
         }
+
+        @Test
+        void should_log_the_error_on_one_line() {
+            JsPolicy.toFailure(ctx, new IllegalStateException("first\nsecond"));
+
+            verify(logger).warn("JavaScript execution failed: {}", "first\\nsecond");
+        }
     }
 
     @Nested
