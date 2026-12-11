@@ -60,6 +60,7 @@ public class JsPolicy implements HttpPolicy {
     private static final String TIMEOUT_PROPERTY = "policy.js.timeout";
     private static final String CONSOLE_PROPERTY = "policy.js.console";
     private static final String THREADS_PROPERTY = "policy.js.threads";
+    private static final String MAX_STRING_LENGTH_PROPERTY = "policy.js.maxStringLength";
     private static final long MIN_TIMEOUT_MS = 10;
     private static final long MAX_TIMEOUT_MS = 10_000;
     private static final long MAX_QUEUE_WAIT_MS = 1_000;
@@ -241,7 +242,7 @@ public class JsPolicy implements HttpPolicy {
     // deadline. The deadline releases the request whatever happens to the script thread.
     static Completable runScript(String script, ScriptLimits limits, Map<String, Object> bindings, Logger logger) {
         return ScriptExecutor.shared(limits.threads())
-            .run(MAX_QUEUE_WAIT_MS, () -> GraalJsEngine.eval(script, limits.timeoutMs(), bindings, logger))
+            .run(MAX_QUEUE_WAIT_MS, () -> GraalJsEngine.eval(script, limits.timeoutMs(), limits.maxStringLength(), bindings, logger))
             .timeout(MAX_QUEUE_WAIT_MS + limits.timeoutMs() + DEADLINE_GRACE_MS, TimeUnit.MILLISECONDS)
             .observeOn(eventLoopScheduler());
     }
@@ -266,13 +267,22 @@ public class JsPolicy implements HttpPolicy {
     ScriptLimits resolveLimits(HttpBaseExecutionContext ctx) {
         Configuration config = ctx.getComponent(Configuration.class);
         if (config == null) {
-            return new ScriptLimits(GraalJsEngine.DEFAULT_TIMEOUT_MS, ScriptExecutor.DEFAULT_THREADS);
+            return new ScriptLimits(
+                GraalJsEngine.DEFAULT_TIMEOUT_MS,
+                ScriptExecutor.DEFAULT_THREADS,
+                GraalJsEngine.DEFAULT_MAX_STRING_LENGTH
+            );
         }
         int threads = config.getProperty(THREADS_PROPERTY, Integer.class, ScriptExecutor.DEFAULT_THREADS);
-        return new ScriptLimits(resolveTimeout(ctx), threads > 0 ? threads : ScriptExecutor.DEFAULT_THREADS);
+        int maxStringLength = config.getProperty(MAX_STRING_LENGTH_PROPERTY, Integer.class, GraalJsEngine.DEFAULT_MAX_STRING_LENGTH);
+        return new ScriptLimits(
+            resolveTimeout(ctx),
+            threads > 0 ? threads : ScriptExecutor.DEFAULT_THREADS,
+            maxStringLength > 0 ? Math.min(maxStringLength, GraalJsEngine.LIMIT_MAX_STRING_LENGTH) : GraalJsEngine.DEFAULT_MAX_STRING_LENGTH
+        );
     }
 
-    record ScriptLimits(long timeoutMs, int threads) {}
+    record ScriptLimits(long timeoutMs, int threads, int maxStringLength) {}
 
     private boolean isConsoleEnabled(HttpBaseExecutionContext ctx) {
         Configuration config = ctx.getComponent(Configuration.class);
