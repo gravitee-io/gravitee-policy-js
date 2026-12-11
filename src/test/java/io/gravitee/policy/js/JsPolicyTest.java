@@ -33,6 +33,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -40,7 +41,7 @@ import org.slf4j.Logger;
 
 class JsPolicyTest {
 
-    private static final JsPolicy.ScriptLimits LIMITS = new JsPolicy.ScriptLimits(100, ScriptExecutor.DEFAULT_THREADS);
+    private static final JsPolicy.ScriptLimits LIMITS = new JsPolicy.ScriptLimits(100, ScriptExecutor.DEFAULT_THREADS, 1_000);
 
     @Nested
     class RunScript {
@@ -66,6 +67,15 @@ class JsPolicyTest {
             JsPolicy.runScript("record()", LIMITS, Map.of("record", record), null).test().awaitDone(5, TimeUnit.SECONDS).assertComplete();
 
             assertThat(thread.get()).startsWith("graaljs-script-");
+        }
+
+        @Test
+        void should_apply_the_string_length_limit() {
+            JsPolicy.runScript("'x'.repeat(1000);", LIMITS, Map.of(), null).test().awaitDone(5, TimeUnit.SECONDS).assertComplete();
+            JsPolicy.runScript("'x'.repeat(1001);", LIMITS, Map.of(), null)
+                .test()
+                .awaitDone(5, TimeUnit.SECONDS)
+                .assertError(PolyglotException.class);
         }
     }
 
@@ -115,29 +125,45 @@ class JsPolicyTest {
 
         @Test
         void should_read_the_settings() {
-            stub(8);
+            stub(8, 5_000);
 
-            assertThat(policy.resolveLimits(ctx)).isEqualTo(new JsPolicy.ScriptLimits(GraalJsEngine.DEFAULT_TIMEOUT_MS, 8));
+            assertThat(policy.resolveLimits(ctx)).isEqualTo(new JsPolicy.ScriptLimits(GraalJsEngine.DEFAULT_TIMEOUT_MS, 8, 5_000));
         }
 
         @Test
-        void should_use_the_default_for_a_value_that_is_not_positive() {
-            stub(0);
+        void should_use_the_defaults_for_values_that_are_not_positive() {
+            stub(0, -1);
 
             assertThat(policy.resolveLimits(ctx)).isEqualTo(
-                new JsPolicy.ScriptLimits(GraalJsEngine.DEFAULT_TIMEOUT_MS, ScriptExecutor.DEFAULT_THREADS)
+                new JsPolicy.ScriptLimits(
+                    GraalJsEngine.DEFAULT_TIMEOUT_MS,
+                    ScriptExecutor.DEFAULT_THREADS,
+                    GraalJsEngine.DEFAULT_MAX_STRING_LENGTH
+                )
             );
+        }
+
+        @Test
+        void should_cap_the_string_length() {
+            stub(8, Integer.MAX_VALUE);
+
+            assertThat(policy.resolveLimits(ctx).maxStringLength()).isEqualTo(GraalJsEngine.LIMIT_MAX_STRING_LENGTH);
         }
 
         @Test
         void should_use_the_defaults_without_a_configuration() {
             assertThat(policy.resolveLimits(mock(HttpPlainExecutionContext.class))).isEqualTo(
-                new JsPolicy.ScriptLimits(GraalJsEngine.DEFAULT_TIMEOUT_MS, ScriptExecutor.DEFAULT_THREADS)
+                new JsPolicy.ScriptLimits(
+                    GraalJsEngine.DEFAULT_TIMEOUT_MS,
+                    ScriptExecutor.DEFAULT_THREADS,
+                    GraalJsEngine.DEFAULT_MAX_STRING_LENGTH
+                )
             );
         }
 
-        private void stub(int threads) {
+        private void stub(int threads, int maxStringLength) {
             when(config.getProperty(eq("policy.js.threads"), eq(Integer.class), any())).thenReturn(threads);
+            when(config.getProperty(eq("policy.js.maxStringLength"), eq(Integer.class), any())).thenReturn(maxStringLength);
         }
     }
 }
