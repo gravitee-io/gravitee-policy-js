@@ -1,3 +1,13 @@
+## [2.0.3](https://github.com/gravitee-io/gravitee-policy-js/compare/2.0.2...2.0.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* disable BigInt and cap string and buffer sizes ([edae725](https://github.com/gravitee-io/gravitee-policy-js/commit/edae7254a175061868e5d5740724cd770118854d))
+* escape line breaks in script logs ([2991523](https://github.com/gravitee-io/gravitee-policy-js/commit/29915234a2a8435568e20880b02f4dbe491b154b))
+* keep script timeouts independent of each other ([86bb296](https://github.com/gravitee-io/gravitee-policy-js/commit/86bb2963539a610653726422691147734bcec009))
+* run scripts on a dedicated thread pool ([7a3654c](https://github.com/gravitee-io/gravitee-policy-js/commit/7a3654c54b1903d41d1de852ed0cf60a2187574b))
+
 ## [2.0.2](https://github.com/gravitee-io/gravitee-policy-js/compare/2.0.1...2.0.2) (2026-12-11)
 
 
