@@ -51,7 +51,7 @@ The threads and the queue are shared by every API on the gateway, and a script c
 
 The number of threads is read when the first script runs, so changing it needs a restart. A value below 1 uses the default.
 
-A script that builds a string longer than the limit, a new body for instance, fails with a `500`: raise `maxStringLength` for large payloads. A value below 1 uses the default, and values above the GraalJS default (about 1 billion) are capped.
+A script that builds a string longer than the limit, a new body for instance, fails with a `500`: raise `maxStringLength` for large payloads. `btoa()`, `Base64.encode()` and `contentAsBase64()` follow the same limit: they fail when their result would be longer. Base64 makes text a third longer, so `contentAsBase64()` fails on a body above about 3/4 of `maxStringLength`, counted in UTF-8 bytes. A value below 1 uses the default, and values above the GraalJS default (about 1 billion) are capped.
 
 Scripts share the gateway's memory: the limits above do not cap everything a script can allocate.
 

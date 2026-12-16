@@ -26,6 +26,7 @@ import com.graviteesource.reactor.message.MessageApiReactorFactory;
 import io.gravitee.apim.gateway.tests.sdk.AbstractPolicyTest;
 import io.gravitee.apim.gateway.tests.sdk.annotations.DeployApi;
 import io.gravitee.apim.gateway.tests.sdk.annotations.GatewayTest;
+import io.gravitee.apim.gateway.tests.sdk.configuration.GatewayConfigurationBuilder;
 import io.gravitee.apim.gateway.tests.sdk.connector.EndpointBuilder;
 import io.gravitee.apim.gateway.tests.sdk.connector.EntrypointBuilder;
 import io.gravitee.apim.gateway.tests.sdk.connector.fakes.MessageStorage;
@@ -56,6 +57,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 public class JsPolicyIntegrationTest {
 
@@ -65,6 +68,97 @@ public class JsPolicyIntegrationTest {
     private static final String CHUNKED_BODY = "data: one\n\ndata: two\n\ndata: three\n\n";
     private static final int BACKEND_CHUNKS = 3;
     private static final int DRIBBLE_DURATION_MS = 900;
+
+    @GatewayTest
+    @Nested
+    class StringLengthLimitTest extends AbstractPolicyTest<JsPolicy, JsPolicyConfiguration> {
+
+        @Override
+        protected void configureGateway(GatewayConfigurationBuilder gatewayConfigurationBuilder) {
+            gatewayConfigurationBuilder.set("policy.js.maxStringLength", 1000);
+        }
+
+        @Override
+        public void configureEntrypoints(Map<String, EntrypointConnectorPlugin<?, ?>> entrypoints) {
+            entrypoints.putIfAbsent("http-proxy", EntrypointBuilder.build("http-proxy", HttpProxyEntrypointConnectorFactory.class));
+        }
+
+        @Override
+        public void configureEndpoints(Map<String, EndpointConnectorPlugin<?, ?>> endpoints) {
+            endpoints.putIfAbsent("http-proxy", EndpointBuilder.build("http-proxy", HttpProxyEndpointConnectorFactory.class));
+        }
+
+        @ParameterizedTest
+        @CsvSource({ "750, 200", "751, 500" })
+        @DeployApi("/apis/v4/api-request-btoa-length.json")
+        void should_apply_the_configured_string_length_limit_to_btoa(int length, int status, HttpClient client) {
+            wiremock.stubFor(get("/foobar").willReturn(ok("")));
+
+            client
+                .rxRequest(GET, "/test")
+                .flatMap(request -> request.putHeader("X-Length", String.valueOf(length)).rxSend())
+                .doOnSuccess(response -> assertThat(response.statusCode()).isEqualTo(status))
+                .test()
+                .awaitDone(5, TimeUnit.SECONDS)
+                .assertComplete()
+                .assertNoErrors();
+        }
+
+        @ParameterizedTest
+        @CsvSource({ "750, 200", "751, 500" })
+        @DeployApi("/apis/v4/api-request-content-base64.json")
+        void should_apply_the_configured_string_length_limit_to_content_as_base64(int length, int status, HttpClient client) {
+            wiremock.stubFor(post("/foobar").willReturn(ok("")));
+
+            client
+                .rxRequest(POST, "/test")
+                .flatMap(request -> request.rxSend("x".repeat(length)))
+                .doOnSuccess(response -> assertThat(response.statusCode()).isEqualTo(status))
+                .test()
+                .awaitDone(5, TimeUnit.SECONDS)
+                .assertComplete()
+                .assertNoErrors();
+        }
+    }
+
+    @GatewayTest
+    @Nested
+    class MessageStringLengthLimitTest extends AbstractMessageTest {
+
+        @Override
+        protected void configureGateway(GatewayConfigurationBuilder gatewayConfigurationBuilder) {
+            gatewayConfigurationBuilder.set("policy.js.maxStringLength", 1000);
+        }
+
+        @Override
+        public void configureEntrypoints(Map<String, EntrypointConnectorPlugin<?, ?>> entrypoints) {
+            entrypoints.putIfAbsent("http-post", EntrypointBuilder.build("http-post", HttpPostEntrypointConnectorFactory.class));
+        }
+
+        @Override
+        public void configureEndpoints(Map<String, EndpointConnectorPlugin<?, ?>> endpoints) {
+            endpoints.putIfAbsent("mock", EndpointBuilder.build("mock", PersistentMockEndpointConnectorFactory.class));
+        }
+
+        @AfterEach
+        void tearDown() {
+            getBean(MessageStorage.class).reset();
+        }
+
+        @ParameterizedTest
+        @CsvSource({ "750, 202", "751, 500" })
+        @DeployApi("/apis/v4/api-publish-content-base64.json")
+        void should_apply_the_configured_string_length_limit_to_message_content_as_base64(int length, int status, HttpClient client) {
+            client
+                .rxRequest(POST, "/test")
+                .flatMap(request -> request.rxSend("x".repeat(length)))
+                .doOnSuccess(response -> assertThat(response.statusCode()).isEqualTo(status))
+                .test()
+                .awaitDone(5, TimeUnit.SECONDS)
+                .assertComplete()
+                .assertNoErrors();
+        }
+    }
 
     @GatewayTest
     @Nested
