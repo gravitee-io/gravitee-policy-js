@@ -607,6 +607,13 @@ spec:
 
 ## Changelog
 
+#### [2.0.4](https://github.com/gravitee-io/gravitee-policy-js/compare/2.0.3...2.0.4) (2026-12-16)
+
+
+##### Bug Fixes
+
+* apply the string length limit to base64 helpers ([bbcb82f](https://github.com/gravitee-io/gravitee-policy-js/commit/bbcb82ff17957c1f0936816dfc5f3e0640ed1118))
+
 #### [2.0.3](https://github.com/gravitee-io/gravitee-policy-js/compare/2.0.2...2.0.3) (2026-12-14)
 
 
