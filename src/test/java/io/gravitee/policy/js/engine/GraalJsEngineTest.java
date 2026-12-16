@@ -126,7 +126,7 @@ class GraalJsEngineTest {
         when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
         when(request.parameters()).thenReturn(new LinkedMultiValueMap<>());
 
-        var bindings = Map.<String, Object>of("request", new JsRequest(request));
+        var bindings = Map.<String, Object>of("request", new JsRequest(request, new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH)));
         assertThatCode(() ->
             GraalJsEngine.eval("if (request.headers().get('X-Test') !== 'value') throw new Error('wrong');", 500, bindings, null)
         ).doesNotThrowAnyException();
@@ -242,13 +242,13 @@ class GraalJsEngineTest {
 
     @Test
     void should_block_getClass_on_wrapper() {
-        var bindings = Map.<String, Object>of("Base64", new JsBase64());
+        var bindings = Map.<String, Object>of("Base64", new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH));
         assertThatThrownBy(() -> GraalJsEngine.eval("Base64.getClass()", 500, bindings, null)).isInstanceOf(PolyglotException.class);
     }
 
     @Test
     void should_encode_decode_base64_in_js() {
-        var bindings = Map.<String, Object>of("Base64", new JsBase64());
+        var bindings = Map.<String, Object>of("Base64", new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH));
         assertThatCode(() ->
             GraalJsEngine.eval(
                 "var encoded = Base64.encode('hello');" + "if (Base64.decode(encoded) !== 'hello') throw new Error('round-trip failed');",

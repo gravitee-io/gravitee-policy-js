@@ -148,6 +148,33 @@ class GraalJsEngineSecurityTest {
             );
         }
 
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(
+            strings = {
+                "while (true) s = Base64.encode(s);",
+                "while (true) { request.content(s); s = request.contentAsBase64(); }",
+                "while (true) { response.content(s); s = response.contentAsBase64(); }",
+            }
+        )
+        void should_apply_the_string_length_limit_to_base64_bindings(String loop) {
+            var base64 = new JsBase64(1_000);
+            var bindings = Map.<String, Object>of(
+                "Base64",
+                base64,
+                "request",
+                new JsRequest(mockRequest(), base64),
+                "response",
+                new JsResponse(mockResponse(), base64)
+            );
+
+            assertThatThrownBy(() -> GraalJsEngine.eval("var s = 'x'.repeat(750); " + loop, 5_000, 1_000, bindings, null))
+                .isInstanceOfSatisfying(PolyglotException.class, e -> {
+                    assertThat(e.isCancelled()).isFalse();
+                    assertThat(e.isHostException()).isTrue();
+                })
+                .hasMessageContaining("Invalid string length");
+        }
+
         @Test
         @Timeout(value = 5, unit = TimeUnit.SECONDS)
         void should_handle_massive_array_allocation() {
@@ -214,7 +241,10 @@ class GraalJsEngineSecurityTest {
 
         @Test
         void should_not_access_java_via_proto_on_bindings() {
-            var bindings = Map.<String, Object>of("request", new JsRequest(mockRequest()));
+            var bindings = Map.<String, Object>of(
+                "request",
+                new JsRequest(mockRequest(), new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH))
+            );
             assertThatCode(() ->
                 GraalJsEngine.eval(
                     "var p = request.__proto__; if (p && p.getClass) throw new Error('Java leak via __proto__');",
@@ -232,10 +262,10 @@ class GraalJsEngineSecurityTest {
         @ParameterizedTest(name = "should block getClass() on {0}")
         @ValueSource(strings = { "request", "response", "context", "headers" })
         void should_block_getClass_on_all_bindings(String binding) {
-            var request = new JsRequest(mockRequest());
+            var request = new JsRequest(mockRequest(), new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH));
             var bindings = new LinkedHashMap<String, Object>();
             bindings.put("request", request);
-            bindings.put("response", new JsResponse(mockResponse()));
+            bindings.put("response", new JsResponse(mockResponse(), new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH)));
             bindings.put("context", new JsContext(mockContext()));
             bindings.put("headers", request.headers());
 
@@ -246,7 +276,10 @@ class GraalJsEngineSecurityTest {
 
         @Test
         void should_block_reflection_via_headers_chain() {
-            var bindings = Map.<String, Object>of("request", new JsRequest(mockRequest()));
+            var bindings = Map.<String, Object>of(
+                "request",
+                new JsRequest(mockRequest(), new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH))
+            );
             assertThatThrownBy(() ->
                 GraalJsEngine.eval("request.headers().getClass().forName('java.lang.Runtime')", 500, bindings, null)
             ).isInstanceOf(PolyglotException.class);
@@ -254,7 +287,10 @@ class GraalJsEngineSecurityTest {
 
         @Test
         void should_not_expose_non_exported_methods_via_enumeration() {
-            var bindings = Map.<String, Object>of("request", new JsRequest(mockRequest()));
+            var bindings = Map.<String, Object>of(
+                "request",
+                new JsRequest(mockRequest(), new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH))
+            );
             assertThatCode(() ->
                 GraalJsEngine.eval(
                     "var props = Object.getOwnPropertyNames(request);" +
@@ -271,7 +307,7 @@ class GraalJsEngineSecurityTest {
 
         @Test
         void should_block_constructor_access_on_bindings() {
-            var bindings = Map.<String, Object>of("Base64", new JsBase64());
+            var bindings = Map.<String, Object>of("Base64", new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH));
             assertThatCode(() ->
                 GraalJsEngine.eval(
                     "var c = Base64.constructor;" +
@@ -527,7 +563,7 @@ class GraalJsEngineSecurityTest {
 
         @Test
         void should_handle_null_content() {
-            var request = new JsRequest(mockRequest());
+            var request = new JsRequest(mockRequest(), new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH));
             var bindings = Map.<String, Object>of("request", request);
             GraalJsEngine.eval("request.content(null);", 500, bindings, null);
             assertThat(request.content()).isNull();
@@ -535,7 +571,7 @@ class GraalJsEngineSecurityTest {
 
         @Test
         void should_handle_empty_content() {
-            var request = new JsRequest(mockRequest());
+            var request = new JsRequest(mockRequest(), new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH));
             var bindings = Map.<String, Object>of("request", request);
             GraalJsEngine.eval("request.content('');", 500, bindings, null);
             assertThat(request.content()).isEmpty();
@@ -543,7 +579,7 @@ class GraalJsEngineSecurityTest {
 
         @Test
         void should_handle_unicode_content() {
-            var request = new JsRequest(mockRequest());
+            var request = new JsRequest(mockRequest(), new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH));
             var bindings = Map.<String, Object>of("request", request);
             GraalJsEngine.eval("request.content('héllo 🚀 中文 العربية');", 500, bindings, null);
             assertThat(request.content()).isEqualTo("héllo 🚀 中文 العربية");
@@ -551,7 +587,10 @@ class GraalJsEngineSecurityTest {
 
         @Test
         void should_return_null_contentAsBase64_when_no_content() {
-            var bindings = Map.<String, Object>of("request", new JsRequest(mockRequest()));
+            var bindings = Map.<String, Object>of(
+                "request",
+                new JsRequest(mockRequest(), new JsBase64(GraalJsEngine.DEFAULT_MAX_STRING_LENGTH))
+            );
             assertThatCode(() ->
                 GraalJsEngine.eval("if (request.contentAsBase64() !== null) throw new Error('expected null');", 500, bindings, null)
             ).doesNotThrowAnyException();

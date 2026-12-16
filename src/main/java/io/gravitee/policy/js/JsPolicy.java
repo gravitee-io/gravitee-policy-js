@@ -65,7 +65,6 @@ public class JsPolicy implements HttpPolicy {
     private static final long MAX_TIMEOUT_MS = 10_000;
     private static final long MAX_QUEUE_WAIT_MS = 1_000;
     private static final long DEADLINE_GRACE_MS = 1_000;
-    private static final JsBase64 BASE64 = new JsBase64();
 
     private final JsPolicyConfiguration configuration;
 
@@ -111,18 +110,21 @@ public class JsPolicy implements HttpPolicy {
 
     private Completable executeWithoutBody(HttpPlainExecutionContext ctx, String script) {
         var result = new JsPolicyResult();
-        var bindings = buildBindings(ctx, result);
+        var limits = resolveLimits(ctx);
+        var bindings = buildBindings(ctx, result, new JsBase64(limits.maxStringLength()));
         var logger = isConsoleEnabled(ctx) ? ctx.withLogger(log) : null;
-        return runScript(script, resolveLimits(ctx), bindings, logger)
+        return runScript(script, limits, bindings, logger)
             .onErrorResumeNext(e -> ctx.interruptWith(toFailure(ctx, e)))
             .andThen(Completable.defer(() -> checkResult(ctx, result)));
     }
 
     private Completable executeWithBody(HttpPlainExecutionContext ctx, String script, Phase phase) {
         var result = new JsPolicyResult();
-        var jsRequest = new JsRequest(ctx.request());
-        var jsResponse = new JsResponse(ctx.response());
-        var bindings = buildBindings(ctx, result, jsRequest, jsResponse);
+        var limits = resolveLimits(ctx);
+        var base64 = new JsBase64(limits.maxStringLength());
+        var jsRequest = new JsRequest(ctx.request(), base64);
+        var jsResponse = new JsResponse(ctx.response(), base64);
+        var bindings = buildBindings(ctx, result, jsRequest, jsResponse, base64);
         var logger = isConsoleEnabled(ctx) ? ctx.withLogger(log) : null;
         boolean override = configuration.isOverrideContent();
         boolean isRequest = phase == Phase.REQUEST;
@@ -135,7 +137,7 @@ public class JsPolicy implements HttpPolicy {
                     } else {
                         jsResponse.content(body.toString());
                     }
-                    return runScript(script, resolveLimits(ctx), bindings, logger)
+                    return runScript(script, limits, bindings, logger)
                         .onErrorResumeNext(e -> ctx.interruptBodyWith(toFailure(ctx, e)).ignoreElement())
                         .andThen(Completable.defer(() -> checkResult(ctx, result)))
                         .andThen(
@@ -161,9 +163,10 @@ public class JsPolicy implements HttpPolicy {
             return Maybe.just(message);
         }
         var result = new JsPolicyResult();
-        var bindings = buildMessageBindings(ctx, message, result);
+        var limits = resolveLimits(ctx);
+        var bindings = buildMessageBindings(ctx, message, result, new JsBase64(limits.maxStringLength()));
         var logger = isConsoleEnabled(ctx) ? ctx.withLogger(log) : null;
-        return runScript(script, resolveLimits(ctx), bindings, logger)
+        return runScript(script, limits, bindings, logger)
             .onErrorResumeNext(e -> ctx.interruptMessageWith(toFailure(ctx, e)).ignoreElement())
             .andThen(Completable.defer(() -> checkResult(ctx, result)))
             .andThen(Maybe.just(message));
@@ -187,15 +190,16 @@ public class JsPolicy implements HttpPolicy {
         return new ExecutionFailure(result.getCode()).key(result.getKey()).message(result.getError()).contentType(result.getContentType());
     }
 
-    private Map<String, Object> buildBindings(HttpBaseExecutionContext ctx, JsPolicyResult result) {
-        return buildBindings(ctx, result, new JsRequest(ctx.request()), new JsResponse(ctx.response()));
+    private Map<String, Object> buildBindings(HttpBaseExecutionContext ctx, JsPolicyResult result, JsBase64 base64) {
+        return buildBindings(ctx, result, new JsRequest(ctx.request(), base64), new JsResponse(ctx.response(), base64), base64);
     }
 
     private Map<String, Object> buildBindings(
         HttpBaseExecutionContext ctx,
         JsPolicyResult result,
         JsRequest jsRequest,
-        JsResponse jsResponse
+        JsResponse jsResponse,
+        JsBase64 base64
     ) {
         var bindings = new LinkedHashMap<String, Object>();
         bindings.put("request", jsRequest);
@@ -203,27 +207,32 @@ public class JsPolicy implements HttpPolicy {
         bindings.put("context", new JsContext(ctx));
         bindings.put("result", result);
         bindings.put("State", Map.of("SUCCESS", JsPolicyResult.State.SUCCESS, "FAILURE", JsPolicyResult.State.FAILURE));
-        bindings.put("Base64", BASE64);
+        bindings.put("Base64", base64);
         bindings.put(
             "atob",
             (ProxyExecutable) args -> {
                 if (args.length == 0 || args[0].isNull()) throw new IllegalArgumentException("atob requires a string argument");
-                return BASE64.decode(args[0].asString());
+                return base64.decode(args[0].asString());
             }
         );
         bindings.put(
             "btoa",
             (ProxyExecutable) args -> {
                 if (args.length == 0 || args[0].isNull()) throw new IllegalArgumentException("btoa requires a string argument");
-                return BASE64.encode(args[0].asString());
+                return base64.encode(args[0].asString());
             }
         );
         return bindings;
     }
 
-    private Map<String, Object> buildMessageBindings(HttpBaseExecutionContext ctx, Message message, JsPolicyResult result) {
-        var bindings = buildBindings(ctx, result);
-        bindings.put("message", new JsMessage(message));
+    private Map<String, Object> buildMessageBindings(
+        HttpBaseExecutionContext ctx,
+        Message message,
+        JsPolicyResult result,
+        JsBase64 base64
+    ) {
+        var bindings = buildBindings(ctx, result, base64);
+        bindings.put("message", new JsMessage(message, base64));
         return bindings;
     }
 

@@ -16,8 +16,6 @@
 package io.gravitee.policy.js.bindings;
 
 import io.gravitee.gateway.reactive.api.context.http.HttpBaseRequest;
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import org.graalvm.polyglot.HostAccess;
@@ -26,11 +24,13 @@ public class JsRequest {
 
     private final HttpBaseRequest request;
     private final JsHeaders headers;
+    private final JsBase64 base64;
     private String content;
 
-    public JsRequest(HttpBaseRequest request) {
+    public JsRequest(HttpBaseRequest request, JsBase64 base64) {
         this.request = request;
         this.headers = new JsHeaders(request.headers());
+        this.base64 = base64;
     }
 
     @HostAccess.Export
@@ -154,7 +154,7 @@ public class JsRequest {
     @HostAccess.Export
     public String contentAsBase64() {
         if (content == null) return null;
-        return Base64.getEncoder().encodeToString(content.getBytes(StandardCharsets.UTF_8));
+        return base64.encode(content);
     }
 
     @HostAccess.Export
