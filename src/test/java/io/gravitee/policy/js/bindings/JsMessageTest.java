@@ -16,6 +16,7 @@
 package io.gravitee.policy.js.bindings;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 import io.gravitee.gateway.api.buffer.Buffer;
@@ -40,7 +41,7 @@ class JsMessageTest {
         when(message.error()).thenReturn(false);
         when(message.headers()).thenReturn(HttpHeaders.create());
         when(message.content()).thenReturn(Buffer.buffer("hello"));
-        jsMessage = new JsMessage(message);
+        jsMessage = new JsMessage(message, new JsBase64(1_000));
     }
 
     @Test
@@ -62,9 +63,27 @@ class JsMessageTest {
     }
 
     @Test
+    void should_encode_content_up_to_the_string_length_limit() {
+        when(message.content()).thenReturn(Buffer.buffer("hello!"));
+
+        assertThat(new JsMessage(message, new JsBase64(8)).contentAsBase64()).isEqualTo("aGVsbG8h");
+    }
+
+    @Test
+    void should_check_the_content_length_before_copying_it() {
+        var buffer = mock(Buffer.class);
+        when(buffer.length()).thenReturn(7);
+        when(message.content()).thenReturn(buffer);
+        var js = new JsMessage(message, new JsBase64(8));
+
+        assertThatThrownBy(js::contentAsBase64).isInstanceOf(IllegalArgumentException.class).hasMessage("Invalid string length");
+        verify(buffer, never()).getBytes();
+    }
+
+    @Test
     void should_return_null_content_when_buffer_is_null() {
         when(message.content()).thenReturn(null);
-        var js = new JsMessage(message);
+        var js = new JsMessage(message, new JsBase64(1_000));
         assertThat(js.content()).isNull();
         assertThat(js.contentAsBase64()).isNull();
     }

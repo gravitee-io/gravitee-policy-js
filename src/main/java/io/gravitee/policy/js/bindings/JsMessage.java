@@ -16,8 +16,6 @@
 package io.gravitee.policy.js.bindings;
 
 import io.gravitee.gateway.reactive.api.message.Message;
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.Map;
 import java.util.Set;
 import org.graalvm.polyglot.HostAccess;
@@ -26,9 +24,11 @@ public class JsMessage {
 
     private final Message message;
     private final JsHeaders headers;
+    private final JsBase64 base64;
 
-    public JsMessage(Message message) {
+    public JsMessage(Message message, JsBase64 base64) {
         this.message = message;
+        this.base64 = base64;
         this.headers = new JsHeaders(message.headers());
     }
 
@@ -82,7 +82,8 @@ public class JsMessage {
     public String contentAsBase64() {
         var buf = message.content();
         if (buf == null) return null;
-        return Base64.getEncoder().encodeToString(buf.getBytes());
+        base64.checkEncodable(buf.length());
+        return base64.encodeBytes(buf.getBytes());
     }
 
     @HostAccess.Export
