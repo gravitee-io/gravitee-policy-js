@@ -1,3 +1,10 @@
+## [1.2.3](https://github.com/gravitee-io/gravitee-policy-js/compare/1.2.2...1.2.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* apply the string length limit to base64 helpers ([d89a4af](https://github.com/gravitee-io/gravitee-policy-js/commit/d89a4af8115a233b850efafbf792623b889094f0))
+
 ## [1.2.2](https://github.com/gravitee-io/gravitee-policy-js/compare/1.2.1...1.2.2) (2026-12-14)
 
 
